@@ -1,0 +1,14 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+# Virtual environments
+.venv
+*.bak
+
+# Video Streamer 実行時生成ファイル
+static/hls/
+static/thumbs/

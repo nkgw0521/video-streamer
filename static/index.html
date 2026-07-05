@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Video Streamer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js"></script>
+<style>
+  :root {
+    --bg:      #0f1117;
+    --surface: #1c1f2b;
+    --border:  #2a2f42;
+    --accent:  #5b8dee;
+    --accent2: #3ecf8e;
+    --text:    #e8eaf0;
+    --muted:   #8a8fa8;
+    --danger:  #e05c5c;
+    --radius:  10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+               font-family: 'Segoe UI', system-ui, sans-serif; }
+
+  #app { display: flex; flex-direction: column; height: 100%; }
+
+  /* ---- header ---- */
+  header {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  header h1 { font-size: .95rem; font-weight: 600; flex: 1; }
+  #server-addr { font-size: .72rem; color: var(--accent2); }
+
+  /* ---- video ---- */
+  #video-wrap { background: #000; position: relative; flex-shrink: 0; }
+  #video-wrap video { width: 100%; display: block; max-height: 38vh; object-fit: contain; }
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.55); pointer-events: none;
+  }
+  #overlay.hidden { display: none; }
+  #overlay p { font-size: .85rem; color: var(--muted); text-align: center; padding: 16px; }
+  .spinner { width: 34px; height: 34px; border: 3px solid var(--border);
+             border-top-color: var(--accent); border-radius: 50%;
+             animation: spin .8s linear infinite; margin-bottom: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---- toolbar ---- */
+  #toolbar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 12px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    flex-shrink: 0; flex-wrap: wrap;
+  }
+  #breadcrumb { display: flex; align-items: center; gap: 4px;
+                font-size: .76rem; color: var(--muted); flex-wrap: wrap; flex: 1; }
+  #breadcrumb button { background: none; border: none; color: var(--accent);
+                       cursor: pointer; font-size: .76rem; padding: 0; }
+  #breadcrumb button:hover { text-decoration: underline; }
+
+  .view-btns { display: flex; gap: 3px; flex-shrink: 0; }
+  .vbtn {
+    background: var(--border); border: none; color: var(--muted);
+    border-radius: 5px; padding: 4px 8px; cursor: pointer; font-size: .8rem;
+    transition: background .15s, color .15s;
+  }
+  .vbtn.active { background: var(--accent); color: #fff; }
+  .vbtn:hover:not(.active) { background: #3a3f58; color: var(--text); }
+
+  /* ---- browser ---- */
+  #browser { flex: 1; overflow-y: auto; padding: 10px; }
+
+  /* リスト表示 */
+  .entry {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px; margin-bottom: 4px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); cursor: pointer;
+    transition: border-color .15s, background .15s; user-select: none;
+  }
+  .entry:hover { border-color: var(--accent); background: #22273a; }
+  .entry.playing { border-color: var(--accent2); }
+  .entry-icon { font-size: 1.05rem; flex-shrink: 0; }
+  .entry-name { font-size: .83rem; flex: 1; overflow: hidden;
+                white-space: nowrap; text-overflow: ellipsis; }
+  .entry-meta { font-size: .7rem; color: var(--muted); flex-shrink: 0; }
+
+  /* サムネイルグリッド共通 */
+  #filelist.grid-sm,
+  #filelist.grid-md,
+  #filelist.grid-lg {
+    display: grid; gap: 8px;
+  }
+  #filelist.grid-sm { grid-template-columns: repeat(auto-fill, minmax(90px,  1fr)); }
+  #filelist.grid-md { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  #filelist.grid-lg { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+
+  /* グリッド内フォルダ/ドライブ */
+  #filelist.grid-sm .entry,
+  #filelist.grid-md .entry,
+  #filelist.grid-lg .entry {
+    flex-direction: column; align-items: center; justify-content: center;
+    padding: 10px 6px; gap: 4px; min-height: 64px;
+  }
+  #filelist.grid-sm .entry .entry-name,
+  #filelist.grid-md .entry .entry-name,
+  #filelist.grid-lg .entry .entry-name {
+    white-space: normal; text-align: center; font-size: .72rem;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  #filelist.grid-sm .entry .entry-meta,
+  #filelist.grid-md .entry .entry-meta,
+  #filelist.grid-lg .entry .entry-meta { display: none; }
+
+  /* サムネイルカード */
+  .thumb-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); cursor: pointer; overflow: hidden;
+    transition: border-color .15s, transform .15s; user-select: none;
+  }
+  .thumb-card:hover { border-color: var(--accent); transform: scale(1.02); }
+  .thumb-card.playing { border-color: var(--accent2); }
+
+  .thumb-img-wrap {
+    width: 100%; aspect-ratio: 16/9; background: #111;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    position: relative;
+  }
+  .thumb-img-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb-placeholder { font-size: 1.8rem; color: var(--border); }
+  .thumb-spinner {
+    width: 18px; height: 18px; border: 2px solid var(--border);
+    border-top-color: var(--accent); border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+
+  .thumb-info { padding: 5px 7px; }
+  .thumb-name {
+    font-size: .72rem; color: var(--text);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .thumb-meta { font-size: .65rem; color: var(--muted); margin-top: 2px; }
+
+  /* ---- status ---- */
+  #status {
+    padding: 7px 14px; font-size: .74rem; color: var(--muted);
+    background: var(--surface); border-top: 1px solid var(--border);
+    flex-shrink: 0; min-height: 30px;
+  }
+  #status.err { color: var(--danger); }
+  #status.ok  { color: var(--accent2); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <span>📺</span>
+    <h1>Video Streamer</h1>
+    <span id="server-addr"></span>
+  </header>
+
+  <div id="video-wrap">
+    <video id="player" controls playsinline></video>
+    <div id="overlay">
+      <div style="text-align:center"><p>動画を選択してください</p></div>
+    </div>
+  </div>
+
+  <div id="toolbar">
+    <div id="breadcrumb"></div>
+    <div class="view-btns">
+      <button class="vbtn active" id="btn-list"   onclick="setView('list')" title="リスト">☰</button>
+      <button class="vbtn"        id="btn-grid-sm" onclick="setView('grid-sm')" title="小">▪▪▪</button>
+      <button class="vbtn"        id="btn-grid-md" onclick="setView('grid-md')" title="中">▪▪</button>
+      <button class="vbtn"        id="btn-grid-lg" onclick="setView('grid-lg')" title="大">▪</button>
+    </div>
+  </div>
+
+  <div id="browser">
+    <div id="filelist"></div>
+  </div>
+
+  <div id="status">準備完了</div>
+</div>
+
+<script>
+// ---- State ----
+let currentDir  = "";
+let sessionId   = null;
+let hls         = null;
+let playingPath = null;
+let statusTimer = null;
+let viewMode    = "list";       // list | grid-sm | grid-md | grid-lg
+let pendingThumbs = {};         // { tid: [imgEl, ...] }  生成待ち
+let thumbPollTimer = null;
+
+// ---- DOM ----
+const player    = document.getElementById("player");
+const overlay   = document.getElementById("overlay");
+const filelist  = document.getElementById("filelist");
+const breadcrumb= document.getElementById("breadcrumb");
+const statusBar = document.getElementById("status");
+document.getElementById("server-addr").textContent = location.host;
+
+// ---- Helpers ----
+function setStatus(msg, cls="") { statusBar.textContent = msg; statusBar.className = cls; }
+
+function showOverlay(msg, spinning=false) {
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = spinning
+    ? `<div style="text-align:center"><div class="spinner"></div><p>${msg}</p></div>`
+    : `<div style="text-align:center"><p>${msg}</p></div>`;
+}
+function hideOverlay() { overlay.classList.add("hidden"); }
+
+// ---- 表示モード切替 ----
+function setView(mode) {
+  viewMode = mode;
+  ["list","grid-sm","grid-md","grid-lg"].forEach(m => {
+    document.getElementById("btn-" + m).classList.toggle("active", m === mode);
+  });
+  // 現在のディレクトリを再描画
+  browse(currentDir || "");
+}
+
+// ---- Browse ----
+async function browse(dir) {
+  setStatus("読み込み中...");
+  try {
+    const res  = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
+    const data = await res.json();
+    if (data.error) { setStatus(data.error, "err"); return; }
+    currentDir = data.current;
+    renderBreadcrumb(data.current, data.parent);
+    renderList(data.dirs, data.files, data.drives);
+    const total = (data.files || []).length;
+    setStatus(`${total} ファイル`);
+  } catch(e) {
+    setStatus("サーバーに接続できません", "err");
+  }
+}
+
+function renderBreadcrumb(current, parent) {
+  breadcrumb.innerHTML = "";
+  const parts = current.replace(/\\/g, "/").split("/").filter(Boolean);
+  let built = "";
+  parts.forEach((p, i) => {
+    built += (i === 0 ? "" : "/") + p;
+    const isLast = i === parts.length - 1;
+    if (isLast) {
+      const s = document.createElement("span"); s.textContent = p || "/";
+      breadcrumb.appendChild(s);
+    } else {
+      const b = document.createElement("button");
+      b.textContent = p || "/";
+      const t = built; b.onclick = () => browse(t);
+      breadcrumb.appendChild(b);
+      const sep = document.createElement("span"); sep.textContent = " › ";
+      breadcrumb.appendChild(sep);
+    }
+  });
+  if (parent) {
+    const b = document.createElement("button");
+    b.textContent = "⬆ 上へ"; b.style.marginLeft = "6px";
+    b.onclick = () => browse(parent); breadcrumb.appendChild(b);
+  } else if (current) {
+    const b = document.createElement("button");
+    b.textContent = "💾 ドライブ一覧"; b.style.marginLeft = "6px";
+    b.onclick = () => browse(""); breadcrumb.appendChild(b);
+  }
+}
+
+function renderList(dirs, files, drives) {
+  filelist.innerHTML = "";
+  pendingThumbs = {};
+  clearInterval(thumbPollTimer);
+
+  const isGrid = viewMode !== "list";
+  filelist.className = isGrid ? viewMode : "";
+
+  // ドライブ
+  (drives || []).forEach(d => {
+    filelist.appendChild(makeEntry("💾", d.name, "", () => browse(d.path)));
+  });
+  // フォルダ
+  (dirs || []).forEach(d => {
+    filelist.appendChild(makeEntry("📁", d.name, "", () => browse(d.path)));
+  });
+  // 動画ファイル
+  (files || []).forEach(f => {
+    if (isGrid) {
+      filelist.appendChild(makeThumbCard(f));
+    } else {
+      const el = makeEntry("🎬", f.name, `${f.size_mb} MB`, () => playVideo(f.path, el));
+      if (f.path === playingPath) el.classList.add("playing");
+      filelist.appendChild(el);
+    }
+  });
+
+  // サムネイル未生成のものをポーリング
+  if (isGrid && Object.keys(pendingThumbs).length > 0) {
+    startThumbPolling();
+  }
+}
+
+function makeEntry(icon, name, meta, onClick) {
+  const el = document.createElement("div");
+  el.className = "entry";
+  el.innerHTML = `<span class="entry-icon">${icon}</span>
+    <span class="entry-name">${name}</span>
+    <span class="entry-meta">${meta}</span>`;
+  el.onclick = onClick;
+  return el;
+}
+
+function makeThumbCard(f) {
+  const card = document.createElement("div");
+  card.className = "thumb-card" + (f.path === playingPath ? " playing" : "");
+
+  const wrap = document.createElement("div");
+  wrap.className = "thumb-img-wrap";
+
+  if (f.thumb_ready) {
+    const img = document.createElement("img");
+    img.src = `/api/thumb/${f.thumb_id}`;
+    img.alt = f.name;
+    wrap.appendChild(img);
+  } else {
+    // プレースホルダー + スピナー
+    wrap.innerHTML = `<div class="thumb-spinner"></div>`;
+    // 生成待ちリストに登録
+    if (!pendingThumbs[f.thumb_id]) pendingThumbs[f.thumb_id] = [];
+    pendingThumbs[f.thumb_id].push({ wrap, path: f.path });
+  }
+
+  const info = document.createElement("div");
+  info.className = "thumb-info";
+  info.innerHTML = `<div class="thumb-name">${f.name}</div>
+    <div class="thumb-meta">${f.size_mb} MB</div>`;
+
+  card.appendChild(wrap);
+  card.appendChild(info);
+  card.onclick = () => playVideo(f.path, card);
+  return card;
+}
+
+// ---- サムネイル生成ポーリング ----
+function startThumbPolling() {
+  thumbPollTimer = setInterval(async () => {
+    const ids = Object.keys(pendingThumbs);
+    if (ids.length === 0) { clearInterval(thumbPollTimer); return; }
+
+    try {
+      const res  = await fetch(`/api/thumb/status?ids=${ids.join(",")}`);
+      const data = await res.json();
+      for (const [tid, ready] of Object.entries(data)) {
+        if (ready && pendingThumbs[tid]) {
+          pendingThumbs[tid].forEach(({ wrap }) => {
+            wrap.innerHTML = "";
+            const img = document.createElement("img");
+            img.src = `/api/thumb/${tid}`;
+            wrap.appendChild(img);
+          });
+          delete pendingThumbs[tid];
+        }
+      }
+    } catch(e) { /* ignore */ }
+  }, 1500);
+}
+
+// ---- Playback ----
+async function playVideo(path, cardEl) {
+  if (path === playingPath) { stopVideo(); return; }
+  await stopVideo(false);
+
+  playingPath = path;
+  document.querySelectorAll(".entry.playing, .thumb-card.playing")
+    .forEach(e => e.classList.remove("playing"));
+  if (cardEl) cardEl.classList.add("playing");
+
+  showOverlay("トランスコード開始中...", true);
+  setStatus("FFmpeg 起動中...");
+
+  try {
+    const res  = await fetch("/api/stream/start", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ path }),
+    });
+    const data = await res.json();
+    if (data.error) { setStatus(data.error, "err"); showOverlay(data.error); return; }
+    sessionId = data.session_id;
+    waitAndPlay(data.playlist_url);
+  } catch(e) {
+    setStatus("ストリーム開始失敗", "err"); showOverlay("接続エラー");
+  }
+}
+
+async function stopVideo(resetUI=true) {
+  clearInterval(statusTimer);
+  if (hls) { hls.destroy(); hls = null; }
+  player.pause(); player.src = "";
+  if (sessionId) {
+    await fetch("/api/stream/stop", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ session_id: sessionId }),
+    }).catch(() => {});
+    sessionId = null;
+  }
+  if (resetUI) {
+    playingPath = null;
+    document.querySelectorAll(".entry.playing, .thumb-card.playing")
+      .forEach(e => e.classList.remove("playing"));
+    showOverlay("動画を選択してください");
+    setStatus("停止");
+  }
+}
+
+function waitAndPlay(playlistUrl) {
+  let tried = false;
+  statusTimer = setInterval(async () => {
+    try {
+      const res  = await fetch(`/api/stream/status/${sessionId}`);
+      const data = await res.json();
+      setStatus(`セグメント: ${data.segments} | ${data.status}`);
+      if (data.segments >= 2 && !tried) {
+        tried = true; clearInterval(statusTimer); startHLS(playlistUrl);
+      }
+      if (data.status === "error") {
+        clearInterval(statusTimer);
+        setStatus("FFmpeg エラー", "err"); showOverlay("トランスコードエラー");
+      }
+    } catch(e) { clearInterval(statusTimer); }
+  }, 800);
+}
+
+function startHLS(playlistUrl) {
+  hideOverlay();
+  if (Hls.isSupported()) {
+    hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+    hls.loadSource(playlistUrl);
+    hls.attachMedia(player);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      player.play().catch(() => {});
+      setStatus("再生中", "ok");
+      startStatusPolling();
+    });
+    hls.on(Hls.Events.ERROR, (_, d) => {
+      if (d.fatal) setStatus(`HLS エラー: ${d.details}`, "err");
+    });
+  } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
+    player.src = playlistUrl;
+    player.play().catch(() => {});
+    setStatus("再生中 (native)", "ok");
+    startStatusPolling();
+  } else {
+    setStatus("この端末は HLS に対応していません", "err");
+  }
+}
+
+function startStatusPolling() {
+  clearInterval(statusTimer);
+  statusTimer = setInterval(async () => {
+    if (!sessionId) return;
+    const res  = await fetch(`/api/stream/status/${sessionId}`).catch(() => null);
+    if (!res) return;
+    const data = await res.json();
+    if (!player.paused) setStatus(`再生中 | セグメント: ${data.segments}`, "ok");
+  }, 3000);
+}
+
+// ---- Init ----
+browse("");
+</script>
+</body>
+</html>
