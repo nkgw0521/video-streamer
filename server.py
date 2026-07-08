@@ -31,10 +31,10 @@ app = Flask(__name__, static_folder=str(_BASE / "static"))
 _ffmpeg_procs: dict[str, subprocess.Popen] = {}
 _lock = threading.Lock()
 
-# サムネイル生成キュー
-_thumb_queue: list[tuple[str, str]] = []   # [(video_path, thumb_id), ...]
-_thumb_lock  = threading.Lock()
-_thumb_event = threading.Event()
+# サムネイル生成キュー (queue.Queue でスレッドセーフに管理)
+import queue as _queue_mod
+_thumb_queue: _queue_mod.Queue = _queue_mod.Queue()
+_thumb_lock  = threading.Lock()   # enqueue の重複チェック用
 
 # --------------------------------------------------------------------------
 # ユーティリティ
@@ -140,48 +140,49 @@ def start_hls_transcode(video_path: str, sid: str) -> None:
 def _thumb_worker():
     """バックグラウンドでサムネイルを順次生成するワーカースレッド"""
     while True:
-        _thumb_event.wait()
-        _thumb_event.clear()
-        while True:
-            with _thumb_lock:
-                if not _thumb_queue:
-                    break
-                video_path, tid = _thumb_queue.pop(0)
-            thumb_path = THUMB_DIR / f"{tid}.jpg"
-            if thumb_path.exists():
-                continue
-            try:
-                ffmpeg = find_ffmpeg()
-                # 動画の長さを取得して10%地点のフレームを切り出す
-                info = get_video_info(video_path)
-                duration = float(info.get("format", {}).get("duration", 10))
-                seek = min(duration * 0.1, 10.0)
-                cmd = [
-                    ffmpeg, "-y",
-                    "-ss", str(seek),
-                    "-i", video_path,
-                    "-vframes", "1",
-                    "-vf", "scale=320:-1",
-                    "-q:v", "5",
-                    str(thumb_path),
-                ]
-                subprocess.run(cmd, capture_output=True, timeout=30)
-                print(f"[thumb] generated: {tid}", flush=True)
-            except Exception as e:
-                print(f"[thumb] error {tid}: {e}", flush=True)
+        try:
+            video_path, tid = _thumb_queue.get(block=True, timeout=1)
+        except _queue_mod.Empty:
+            continue
+        thumb_path = THUMB_DIR / f"{tid}.jpg"
+        if thumb_path.exists():
+            _thumb_queue.task_done()
+            continue
+        try:
+            ffmpeg = find_ffmpeg()
+            info = get_video_info(video_path)
+            duration = float(info.get("format", {}).get("duration", 10))
+            seek = min(duration * 0.1, 10.0)
+            cmd = [
+                ffmpeg, "-y",
+                "-ss", str(seek),
+                "-i", video_path,
+                "-vframes", "1",
+                "-vf", "scale=320:-1",
+                "-q:v", "5",
+                str(thumb_path),
+            ]
+            subprocess.run(cmd, capture_output=True, timeout=30)
+            print(f"[thumb] generated: {tid}", flush=True)
+        except Exception as e:
+            print(f"[thumb] error {tid}: {e}", flush=True)
+        finally:
+            _thumb_queue.task_done()
 
 threading.Thread(target=_thumb_worker, daemon=True).start()
 
 
 def enqueue_thumbs(files: list[dict]):
-    """ファイル一覧をサムネイルキューに追加する"""
+    """ファイル一覧をサムネイルキューに追加する (重複チェック付き)"""
     with _thumb_lock:
-        queued_paths = {p for p, _ in _thumb_queue}
+        # 現在キューにある path を取得
+        queued = set()
+        for item in list(_thumb_queue.queue):
+            queued.add(item[0])
         for f in files:
             tid = thumb_id_from_path(f["path"])
-            if not (THUMB_DIR / f"{tid}.jpg").exists() and f["path"] not in queued_paths:
-                _thumb_queue.append((f["path"], tid))
-    _thumb_event.set()
+            if not (THUMB_DIR / f"{tid}.jpg").exists() and f["path"] not in queued:
+                _thumb_queue.put((f["path"], tid))
 
 
 # --------------------------------------------------------------------------
