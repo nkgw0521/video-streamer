@@ -9,3 +9,8 @@ dependencies = [
     "pillow>=12.2.0",
     "qrcode>=8.2",
 ]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.21.0",
+]

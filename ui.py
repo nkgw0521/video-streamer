@@ -54,14 +54,32 @@ class ServerManager:
     def start(self, log_callback):
         if self.is_running:
             return
-        server_script = Path(__file__).parent / "server.py"
-        cmd = [sys.executable, str(server_script), "--port", str(self.port)]
+
+        if getattr(sys, "frozen", False):
+            # PyInstaller 実行ファイル (--onefile) の場合、
+            # sys.executable はこの exe 自身を指す。
+            # server.py のパスを引数として渡しても、exe はそれを解釈できず
+            # 通常通り Tkinter UI を起動してしまう (= ウィンドウが二重に開く原因)。
+            # そのため「--server-mode」フラグを渡し、exe 自身にサーバー専用モードで
+            # 再起動させる。このフラグは main.py 側で判定する。
+            cmd = [sys.executable, "--server-mode", "--port", str(self.port)]
+        else:
+            # 通常の Python 実行 (python ui.py)
+            server_script = Path(__file__).resolve().parent / "server.py"
+            cmd = [sys.executable, str(server_script), "--port", str(self.port)]
+
+        # Windows で余計なコンソールウィンドウが出ないようにする
+        creationflags = 0
+        if sys.platform == "win32":
+            creationflags = subprocess.CREATE_NO_WINDOW
+
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            creationflags=creationflags,
         )
         self._thread = threading.Thread(
             target=self._read_output, args=(log_callback,), daemon=True
@@ -210,6 +228,35 @@ class App(tk.Tk):
 
 # --------------------------------------------------------------------------
 
+def _run_server_mode():
+    """
+    --server-mode で起動されたときのエントリポイント。
+    PyInstaller (--onefile) の exe は sys.executable が自分自身を指すため、
+    「サブプロセスとして自分自身を起動し、このフラグで分岐する」ことで
+    server.py 相当の処理だけを実行する (Tkinter UI は起動しない)。
+    """
+    import argparse
+
+    # windowed (console=False) ビルドでは sys.stdout / sys.stderr が None になる。
+    # subprocess.PIPE で親プロセスに出力を送るため、None の場合はダミーに差し替える。
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--server-mode", action="store_true")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+
+    import server  # server.py の Flask app をそのまま使う
+    print(f"[server] http://0.0.0.0:{args.port}  (スマホからは PC の IP でアクセス)")
+    server.app.run(host="0.0.0.0", port=args.port, threaded=True)
+
+
 if __name__ == "__main__":
-    app = App()
-    app.mainloop()
+    if "--server-mode" in sys.argv:
+        _run_server_mode()
+    else:
+        app = App()
+        app.mainloop()

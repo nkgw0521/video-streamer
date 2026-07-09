@@ -17,9 +17,26 @@ from flask import Flask, jsonify, request, send_from_directory, Response, abort
 # --------------------------------------------------------------------------
 # 設定
 # --------------------------------------------------------------------------
-_BASE      = Path(__file__).resolve().parent
-HLS_DIR    = _BASE / "static" / "hls"
-THUMB_DIR  = _BASE / "static" / "thumbs"
+# PyInstaller (--onefile) では実行ファイル展開先が sys._MEIPASS になる。
+# 通常実行時は __file__ の親ディレクトリを使う。
+def _get_base() -> Path:
+    if getattr(sys, "frozen", False):
+        # PyInstaller で固めた実行ファイル: 一時展開先 (_MEIPASS) を基準にする
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent
+
+_BASE      = _get_base()
+
+# HLS/サムネイルの出力先は実行ファイルと同じディレクトリ配下にする
+# (一時展開先は再起動のたびに消えるため、exe と同階層を使う)
+def _get_output_base() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent
+
+_OUT_BASE  = _get_output_base()
+HLS_DIR    = _OUT_BASE / "static" / "hls"
+THUMB_DIR  = _OUT_BASE / "static" / "thumbs"
 HLS_DIR.mkdir(parents=True, exist_ok=True)
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
